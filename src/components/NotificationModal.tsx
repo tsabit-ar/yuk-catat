@@ -2,7 +2,6 @@ import React, { useState, useEffect } from 'react';
 import { X, Bell, Clock, Calendar, Check, Send, AlertCircle } from 'lucide-react';
 import { NotificationConfig } from '../types';
 import { pwaService } from '../services/pwa';
-import { storageService } from '../services/storage';
 
 interface NotificationModalProps {
   isOpen: boolean;
@@ -31,10 +30,8 @@ export const NotificationModal: React.FC<NotificationModalProps> = ({
   const [reminderTime, setReminderTime] = useState(config.reminderTime);
   const [daysOfWeek, setDaysOfWeek] = useState<number[]>(config.daysOfWeek);
   const [testStatus, setTestStatus] = useState<string | null>(null);
-  const [isSubscribing, setIsSubscribing] = useState(false);
   const [feedback, setFeedback] = useState<string | null>(null);
 
-  // Sync with prop when opened
   useEffect(() => {
     if (isOpen) {
       setIsEnabled(config.isEnabled);
@@ -46,6 +43,8 @@ export const NotificationModal: React.FC<NotificationModalProps> = ({
   }, [isOpen, config]);
 
   if (!isOpen) return null;
+
+  const isNative = pwaService.isNativePlatform();
 
   const toggleDay = (dayId: number) => {
     if (daysOfWeek.includes(dayId)) {
@@ -60,20 +59,14 @@ export const NotificationModal: React.FC<NotificationModalProps> = ({
     setIsEnabled(nextState);
 
     if (nextState) {
-      // Prompt browser permission & subscribe to Web Push on backend
-      setIsSubscribing(true);
-      try {
-        const success = await pwaService.subscribeToWebPush();
-        if (success) {
-          setFeedback('Perangkat browser Anda berhasil terdaftar untuk Web Push harian!');
-        } else {
-          setFeedback('Izin notifikasi browser belum diberikan atau push belum aktif.');
-        }
-      } catch (err) {
-        console.error(err);
-      } finally {
-        setIsSubscribing(false);
+      const granted = await pwaService.requestNotificationPermission();
+      if (granted) {
+        setFeedback('Izin notifikasi aktif! Klik Simpan Pengaturan untuk menjadwalkan.');
+      } else {
+        setFeedback('Izin notifikasi perangkat belum diberikan.');
       }
+    } else {
+      setFeedback(null);
     }
   };
 
@@ -87,24 +80,16 @@ export const NotificationModal: React.FC<NotificationModalProps> = ({
   };
 
   const handleTestNotification = async () => {
-    setTestStatus('sending');
-    try {
-      // First attempt test push via backend API
-      const result = await storageService.testPush();
-      setTestStatus(`Terkirim dari server (${result.sentCount} perangkat)!`);
-    } catch {
-      // Graceful fallback to local browser notification if backend push is not registered
-      const localOk = await pwaService.showTestNotification(
-        'YukCatat - Uji Coba Pengingat',
-        'Notifikasi uji coba berhasil ditampilkan di peramban Anda!'
-      );
-      if (localOk) {
-        setTestStatus('Notifikasi lokal browser aktif!');
-      } else {
-        setTestStatus('Gagal: Izin notifikasi browser belum aktif.');
-      }
+    setTestStatus('Mengirim...');
+    const ok = await pwaService.showTestNotification(
+      'YukCatat - Uji Coba Pengingat',
+      'Notifikasi pengingat lokal offline berhasil bekerja!'
+    );
+    if (ok) {
+      setTestStatus('Notifikasi lokal berhasil dikirim!');
+    } else {
+      setTestStatus('Gagal: Izin notifikasi belum aktif.');
     }
-
     setTimeout(() => setTestStatus(null), 3500);
   };
 
@@ -119,10 +104,12 @@ export const NotificationModal: React.FC<NotificationModalProps> = ({
             </div>
             <div>
               <h3 className="text-base font-bold text-slate-900 dark:text-zinc-100">
-                Pengingat Harian PWA
+                Pengingat Harian Lokal
               </h3>
               <p className="text-xs text-slate-500 dark:text-zinc-400">
-                Tersinkronisasi dengan cron worker server backend
+                {isNative
+                  ? 'Berjalan offline di HP tanpa koneksi internet'
+                  : 'Pengingat lokal browser (jadwal penuh aktif di APK Android)'}
               </p>
             </div>
           </div>
@@ -150,9 +137,7 @@ export const NotificationModal: React.FC<NotificationModalProps> = ({
                 Aktifkan Pengingat Harian
               </span>
               <span className="text-xs text-slate-500 dark:text-zinc-400 block">
-                {isSubscribing
-                  ? 'Mendaftarkan endpoint Web Push...'
-                  : 'Kirim notifikasi terjadwal dari server'}
+                Notifikasi terjadwal langsung di perangkat
               </span>
             </div>
             <button
@@ -174,11 +159,11 @@ export const NotificationModal: React.FC<NotificationModalProps> = ({
 
           {isEnabled && (
             <>
-              {/* Waktu Pengingat (24h Time Picker) */}
+              {/* Waktu Pengingat */}
               <div>
                 <label className="flex items-center space-x-1.5 text-xs font-semibold text-slate-700 dark:text-zinc-300 mb-2">
                   <Clock className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400" />
-                  <span>Waktu Pengingat (WIB / Asia Jakarta, Format 24 Jam)</span>
+                  <span>Waktu Pengingat (Format 24 Jam)</span>
                 </label>
                 <input
                   type="time"
@@ -188,7 +173,7 @@ export const NotificationModal: React.FC<NotificationModalProps> = ({
                 />
               </div>
 
-              {/* Pilihan Hari dalam Seminggu */}
+              {/* Pilihan Hari */}
               <div>
                 <label className="flex items-center space-x-1.5 text-xs font-semibold text-slate-700 dark:text-zinc-300 mb-2">
                   <Calendar className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400" />
@@ -215,12 +200,12 @@ export const NotificationModal: React.FC<NotificationModalProps> = ({
                 </div>
               </div>
 
-              {/* Uji Coba Web Push Button */}
+              {/* Uji Coba Notifikasi */}
               <div className="pt-2">
                 <button
                   type="button"
                   onClick={handleTestNotification}
-                  disabled={testStatus === 'sending'}
+                  disabled={testStatus === 'Mengirim...'}
                   className="w-full flex items-center justify-center space-x-2 py-2 px-3 rounded-xl border border-blue-200 dark:border-blue-800 bg-blue-50 dark:bg-blue-950/40 hover:bg-blue-100 dark:hover:bg-blue-900/60 text-blue-700 dark:text-blue-300 text-xs font-semibold transition cursor-pointer"
                 >
                   {testStatus ? (

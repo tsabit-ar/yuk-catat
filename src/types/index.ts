@@ -32,9 +32,3 @@ export interface LedgerCalculationResult {
 }
 
 export type SaveStatus = 'idle' | 'saving' | 'saved' | 'error';
-
-export interface UserSession {
-  email: string;
-  name: string;
-  token: string;
-}

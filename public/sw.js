@@ -1,10 +1,10 @@
-// Service Worker for YukCatat PWA
-const CACHE_NAME = 'yukcatat-v1';
+// Service Worker for YukCatat Offline PWA
+const CACHE_NAME = 'yukcatat-offline-v2';
 const STATIC_ASSETS = [
   '/',
   '/index.html',
   '/manifest.json',
-  '/favicon.svg'
+  '/favicon.svg',
 ];
 
 self.addEventListener('install', (event) => {
@@ -31,53 +31,29 @@ self.addEventListener('activate', (event) => {
   self.clients.claim();
 });
 
-// Cache with network fallback
+// Cache-first for static assets only (offline ready), skip non-GET and /api/
 self.addEventListener('fetch', (event) => {
-  // Only cache GET requests
   if (event.request.method !== 'GET') return;
+
+  const url = new URL(event.request.url);
+  if (url.pathname.startsWith('/api/')) return;
+  if (url.origin !== self.location.origin) return;
 
   event.respondWith(
     caches.match(event.request).then((cachedResponse) => {
-      if (cachedResponse) {
-        // Return cached, but revalidate in background
-        fetch(event.request).then((networkResponse) => {
+      const fetchPromise = fetch(event.request)
+        .then((networkResponse) => {
           if (networkResponse && networkResponse.status === 200) {
+            const responseClone = networkResponse.clone();
             caches.open(CACHE_NAME).then((cache) => {
-              cache.put(event.request, networkResponse);
+              cache.put(event.request, responseClone);
             });
           }
-        }).catch(() => {});
-        return cachedResponse;
-      }
-      return fetch(event.request);
-    })
-  );
-});
+          return networkResponse;
+        })
+        .catch(() => cachedResponse);
 
-// Web Push Event Handler
-self.addEventListener('push', (event) => {
-  let data = {
-    title: 'YukCatat - Pengingat Harian',
-    body: 'Sudahkah Anda mencatat pemasukan dan pengeluaran hari ini?',
-    icon: '/favicon.svg',
-    badge: '/favicon.svg'
-  };
-
-  if (event.data) {
-    try {
-      const payload = event.data.json();
-      data = { ...data, ...payload };
-    } catch {
-      data.body = event.data.text();
-    }
-  }
-
-  event.waitUntil(
-    self.registration.showNotification(data.title, {
-      body: data.body,
-      icon: data.icon,
-      badge: data.badge,
-      data: { url: '/' }
+      return cachedResponse || fetchPromise;
     })
   );
 });
@@ -88,7 +64,7 @@ self.addEventListener('notificationclick', (event) => {
   event.waitUntil(
     self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((clientList) => {
       for (const client of clientList) {
-        if (client.url === '/' && 'focus' in client) {
+        if ('focus' in client) {
           return client.focus();
         }
       }

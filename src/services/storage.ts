@@ -3,340 +3,288 @@ import {
   LedgerCalculationResult,
   DateRangeFilter,
   NotificationConfig,
-  UserSession,
 } from '../types';
+import { calculateLedger } from '../utils/ledger';
+import { getTodayDateString } from '../utils/formatters';
 
-const envApiUrl = import.meta.env.VITE_API_BASE_URL;
-// In production or when VITE_API_BASE_URL is empty, fallback to '/api' for same-origin deployment
-const API_BASE_URL = (import.meta.env.PROD || !envApiUrl || envApiUrl.trim() === '')
-  ? '/api'
-  : envApiUrl;
-const SESSION_KEY = 'yukcatat_user_session';
+const DB_NAME = 'yukcatat_local_db';
+const DB_VERSION = 1;
+const STORE_TRANSACTIONS = 'transactions';
+const STORE_SETTINGS = 'settings';
+const NOTIFICATION_KEY = 'notification_config';
 
-/**
- * Injects Authorization: Bearer <token> from the stored session.
- */
-export function getAuthHeaders(): Record<string, string> {
-  const session = storageService.getUserSession();
-  const headers: Record<string, string> = {
-    'Content-Type': 'application/json',
-  };
-  if (session?.token) {
-    headers['Authorization'] = `Bearer ${session.token}`;
+const FALLBACK_TX_KEY = 'yukcatat_transactions_fallback';
+const FALLBACK_NOTIF_KEY = 'yukcatat_notification_fallback';
+
+const DEFAULT_NOTIFICATION_CONFIG: NotificationConfig = {
+  reminderTime: '20:00',
+  daysOfWeek: [1, 2, 3, 4, 5, 6, 7],
+  isEnabled: false,
+};
+
+function generateId(): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return crypto.randomUUID();
   }
-  return headers;
+  return `tx-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+}
+
+function isIndexedDBAvailable(): boolean {
+  return typeof indexedDB !== 'undefined';
+}
+
+function openDB(): Promise<IDBDatabase> {
+  return new Promise((resolve, reject) => {
+    const request = indexedDB.open(DB_NAME, DB_VERSION);
+
+    request.onupgradeneeded = () => {
+      const db = request.result;
+      if (!db.objectStoreNames.contains(STORE_TRANSACTIONS)) {
+        const txStore = db.createObjectStore(STORE_TRANSACTIONS, { keyPath: 'id' });
+        txStore.createIndex('date', 'date', { unique: false });
+      }
+      if (!db.objectStoreNames.contains(STORE_SETTINGS)) {
+        db.createObjectStore(STORE_SETTINGS, { keyPath: 'key' });
+      }
+    };
+
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () => reject(request.error);
+  });
+}
+
+async function getAllRawTransactions(): Promise<Transaction[]> {
+  if (!isIndexedDBAvailable()) {
+    try {
+      const raw = localStorage.getItem(FALLBACK_TX_KEY);
+      return raw ? JSON.parse(raw) : [];
+    } catch {
+      return [];
+    }
+  }
+
+  const db = await openDB();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(STORE_TRANSACTIONS, 'readonly');
+    const store = tx.objectStore(STORE_TRANSACTIONS);
+    const req = store.getAll();
+    req.onsuccess = () => resolve((req.result as Transaction[]) || []);
+    req.onerror = () => reject(req.error);
+    tx.oncomplete = () => db.close();
+  });
+}
+
+async function putRawTransaction(transaction: Transaction): Promise<void> {
+  if (!isIndexedDBAvailable()) {
+    const all = await getAllRawTransactions();
+    const idx = all.findIndex((t) => t.id === transaction.id);
+    if (idx >= 0) {
+      all[idx] = transaction;
+    } else {
+      all.push(transaction);
+    }
+    localStorage.setItem(FALLBACK_TX_KEY, JSON.stringify(all));
+    return;
+  }
+
+  const db = await openDB();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(STORE_TRANSACTIONS, 'readwrite');
+    const store = tx.objectStore(STORE_TRANSACTIONS);
+    const req = store.put(transaction);
+    req.onsuccess = () => resolve();
+    req.onerror = () => reject(req.error);
+    tx.oncomplete = () => db.close();
+  });
+}
+
+async function deleteRawTransaction(id: string): Promise<void> {
+  if (!isIndexedDBAvailable()) {
+    const all = await getAllRawTransactions();
+    const filtered = all.filter((t) => t.id !== id);
+    localStorage.setItem(FALLBACK_TX_KEY, JSON.stringify(filtered));
+    return;
+  }
+
+  const db = await openDB();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(STORE_TRANSACTIONS, 'readwrite');
+    const store = tx.objectStore(STORE_TRANSACTIONS);
+    const req = store.delete(id);
+    req.onsuccess = () => resolve();
+    req.onerror = () => reject(req.error);
+    tx.oncomplete = () => db.close();
+  });
 }
 
 export const storageService = {
   /**
-   * User session storage helpers.
-   */
-  getUserSession(): UserSession | null {
-    const raw = localStorage.getItem(SESSION_KEY);
-    if (!raw) return null;
-    try {
-      return JSON.parse(raw);
-    } catch {
-      return null;
-    }
-  },
-
-  setUserSession(session: UserSession | null): void {
-    if (session) {
-      localStorage.setItem(SESSION_KEY, JSON.stringify(session));
-    } else {
-      localStorage.removeItem(SESSION_KEY);
-    }
-  },
-
-  /**
-   * Login user via POST /api/auth/login
-   */
-  async login(credentials: { email: string; password: string }): Promise<{ token: string; user: UserSession }> {
-    const res = await fetch(`${API_BASE_URL}/auth/login`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(credentials),
-    });
-
-    const data = await res.json();
-    if (!res.ok) {
-      throw new Error(data.error || 'Gagal login. Periksa email dan kata sandi Anda.');
-    }
-
-    const session: UserSession = {
-      name: data.user.name,
-      email: data.user.email,
-      token: data.token,
-    };
-    this.setUserSession(session);
-    return { token: data.token, user: session };
-  },
-
-  /**
-   * Register user via POST /api/auth/register
-   */
-  async register(payload: { name: string; email: string; password: string }): Promise<{ token: string; user: UserSession }> {
-    const res = await fetch(`${API_BASE_URL}/auth/register`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(payload),
-    });
-
-    const data = await res.json();
-    if (!res.ok) {
-      throw new Error(data.error || 'Gagal mendaftar akun baru.');
-    }
-
-    const session: UserSession = {
-      name: data.user.name,
-      email: data.user.email,
-      token: data.token,
-    };
-    this.setUserSession(session);
-    return { token: data.token, user: session };
-  },
-
-  /**
-   * Fetch current authenticated profile via GET /api/auth/me
-   */
-  async getMe(): Promise<UserSession | null> {
-    const session = this.getUserSession();
-    if (!session?.token) return null;
-
-    try {
-      const res = await fetch(`${API_BASE_URL}/auth/me`, {
-        headers: getAuthHeaders(),
-      });
-      if (!res.ok) {
-        if (res.status === 401 || res.status === 403) {
-          this.setUserSession(null);
-        }
-        return null;
-      }
-      const data = await res.json();
-      return {
-        name: data.user.name,
-        email: data.user.email,
-        token: session.token,
-      };
-    } catch {
-      return session;
-    }
-  },
-
-  /**
-   * Fetch transactions & computed ledger from backend SQL window function.
-   * Calls GET /api/transactions with optional ?startDate=...&endDate=...
+   * Mengambil seluruh transaksi dari penyimpanan lokal (IndexedDB)
+   * dan menghitung saldo berjalan secara real-time di perangkat.
    */
   async getTransactions(filter?: DateRangeFilter): Promise<LedgerCalculationResult> {
-    const session = this.getUserSession();
-    if (!session?.token) {
-      return {
-        openingBalance: 0,
-        periodDebit: 0,
-        periodCredit: 0,
-        closingBalance: 0,
-        displayRows: [],
-      };
-    }
-
-    const params = new URLSearchParams();
-    if (filter?.startDate) params.append('startDate', filter.startDate);
-    if (filter?.endDate) params.append('endDate', filter.endDate);
-
-    const queryString = params.toString() ? `?${params.toString()}` : '';
-    const res = await fetch(`${API_BASE_URL}/transactions${queryString}`, {
-      headers: getAuthHeaders(),
-    });
-
-    if (!res.ok) {
-      if (res.status === 401) {
-        this.setUserSession(null);
-      }
-      const err = await res.json().catch(() => ({}));
-      throw new Error(err.error || 'Gagal mengambil data transaksi dari server.');
-    }
-
-    const data: LedgerCalculationResult = await res.json();
-    return data;
+    const rows = await getAllRawTransactions();
+    return calculateLedger(rows, filter);
   },
 
   /**
-   * Save or update transaction.
-   * Calls POST /api/transactions if new, or PUT /api/transactions/:id if exists.
+   * Mengambil daftar mentah transaksi (untuk backup JSON).
+   */
+  async getAllTransactions(): Promise<Transaction[]> {
+    return getAllRawTransactions();
+  },
+
+  /**
+   * Menyimpan transaksi baru atau memperbarui transaksi yang sudah ada secara lokal.
    */
   async saveTransaction(transaction: Partial<Transaction>): Promise<Transaction> {
-    const session = this.getUserSession();
-    if (!session?.token) {
-      throw new Error('Sesi login tidak ditemukan. Harap login terlebih dahulu.');
-    }
+    const now = new Date().toISOString();
+    const existingAll = transaction.id ? await getAllRawTransactions() : [];
+    const existing = transaction.id
+      ? existingAll.find((t) => t.id === transaction.id)
+      : undefined;
 
-    // Determine if it's a persisted transaction or a temporary/new one
-    const isNew = !transaction.id || transaction.id.startsWith('tx-temp-');
-
-    const url = isNew
-      ? `${API_BASE_URL}/transactions`
-      : `${API_BASE_URL}/transactions/${transaction.id}`;
-
-    const method = isNew ? 'POST' : 'PUT';
-
-    const payload = {
-      date: transaction.date || new Date().toISOString().slice(0, 10),
-      description: transaction.description || '',
-      debit: Number(transaction.debit) || 0,
-      credit: Number(transaction.credit) || 0,
+    const record: Transaction = {
+      id: existing ? existing.id : transaction.id && !transaction.id.startsWith('tx-temp-') ? transaction.id : generateId(),
+      date: transaction.date || getTodayDateString(),
+      description: typeof transaction.description === 'string' ? transaction.description : '',
+      debit: Math.max(0, Math.round(Number(transaction.debit) || 0)),
+      credit: Math.max(0, Math.round(Number(transaction.credit) || 0)),
+      createdAt: existing ? existing.createdAt : transaction.createdAt || now,
+      updatedAt: now,
     };
 
-    const res = await fetch(url, {
-      method,
-      headers: getAuthHeaders(),
-      body: JSON.stringify(payload),
-    });
-
-    const data = await res.json();
-    if (!res.ok) {
-      throw new Error(data.error || 'Gagal menyimpan transaksi ke database.');
-    }
-
-    return data;
+    await putRawTransaction(record);
+    return record;
   },
 
   /**
-   * Delete transaction via DELETE /api/transactions/:id
+   * Menghapus transaksi dari penyimpanan lokal.
    */
   async deleteTransaction(id: string): Promise<void> {
-    const session = this.getUserSession();
-    if (!session?.token) {
-      throw new Error('Sesi login tidak ditemukan. Harap login terlebih dahulu.');
-    }
-
-    const res = await fetch(`${API_BASE_URL}/transactions/${id}`, {
-      method: 'DELETE',
-      headers: getAuthHeaders(),
-    });
-
-    if (!res.ok) {
-      const data = await res.json().catch(() => ({}));
-      throw new Error(data.error || 'Gagal menghapus transaksi dari server.');
-    }
+    await deleteRawTransaction(id);
   },
 
   /**
-   * Fetch notification reminder settings via GET /api/notifications/schedule
+   * Mengambil pengaturan pengingat harian lokal.
    */
   async getNotificationConfig(): Promise<NotificationConfig> {
-    const session = this.getUserSession();
-    if (!session?.token) {
-      return {
-        reminderTime: '20:00',
-        daysOfWeek: [1, 2, 3, 4, 5, 6, 7],
-        isEnabled: true,
-      };
+    if (!isIndexedDBAvailable()) {
+      try {
+        const raw = localStorage.getItem(FALLBACK_NOTIF_KEY);
+        return raw ? { ...DEFAULT_NOTIFICATION_CONFIG, ...JSON.parse(raw) } : DEFAULT_NOTIFICATION_CONFIG;
+      } catch {
+        return DEFAULT_NOTIFICATION_CONFIG;
+      }
     }
 
     try {
-      const res = await fetch(`${API_BASE_URL}/notifications/schedule`, {
-        headers: getAuthHeaders(),
-      });
-      if (!res.ok) {
-        return {
-          reminderTime: '20:00',
-          daysOfWeek: [1, 2, 3, 4, 5, 6, 7],
-          isEnabled: true,
+      const db = await openDB();
+      return await new Promise((resolve, reject) => {
+        const tx = db.transaction(STORE_SETTINGS, 'readonly');
+        const store = tx.objectStore(STORE_SETTINGS);
+        const req = store.get(NOTIFICATION_KEY);
+        req.onsuccess = () => {
+          const result = req.result as { key: string; value: NotificationConfig } | undefined;
+          resolve(result?.value ? { ...DEFAULT_NOTIFICATION_CONFIG, ...result.value } : DEFAULT_NOTIFICATION_CONFIG);
         };
-      }
-      const data = await res.json();
-      return {
-        reminderTime: data.reminderTime || data.reminder_time || '20:00',
-        daysOfWeek: data.daysOfWeek || data.days_of_week || [1, 2, 3, 4, 5, 6, 7],
-        isEnabled: typeof data.isEnabled === 'boolean' ? data.isEnabled : true,
-      };
+        req.onerror = () => reject(req.error);
+        tx.oncomplete = () => db.close();
+      });
     } catch {
-      return {
-        reminderTime: '20:00',
-        daysOfWeek: [1, 2, 3, 4, 5, 6, 7],
-        isEnabled: true,
-      };
+      return DEFAULT_NOTIFICATION_CONFIG;
     }
   },
 
   /**
-   * Save notification reminder schedule via PUT /api/notifications/schedule
+   * Menyimpan pengaturan pengingat harian lokal.
    */
   async saveNotificationConfig(config: NotificationConfig): Promise<void> {
-    const session = this.getUserSession();
-    if (!session?.token) return;
-
-    await fetch(`${API_BASE_URL}/notifications/schedule`, {
-      method: 'PUT',
-      headers: getAuthHeaders(),
-      body: JSON.stringify({
-        reminder_time: config.reminderTime,
-        days_of_week: config.daysOfWeek,
-        is_enabled: config.isEnabled,
-      }),
-    });
-  },
-
-  /**
-   * Fetch VAPID public key from backend
-   */
-  async getVapidPublicKey(): Promise<string> {
-    try {
-      const res = await fetch(`${API_BASE_URL}/notifications/vapid-public-key`);
-      if (res.ok) {
-        const data = await res.json();
-        return data.publicKey || '';
-      }
-    } catch {
-      // Ignored
+    if (!isIndexedDBAvailable()) {
+      localStorage.setItem(FALLBACK_NOTIF_KEY, JSON.stringify(config));
+      return;
     }
-    return '';
-  },
 
-  /**
-   * Register Web Push subscription via POST /api/notifications/subscribe
-   */
-  async subscribePush(subscription: PushSubscription): Promise<void> {
-    const session = this.getUserSession();
-    if (!session?.token) return;
-
-    const rawKey = subscription.getKey ? subscription.getKey('p256dh') : null;
-    const rawAuth = subscription.getKey ? subscription.getKey('auth') : null;
-
-    const p256dh = rawKey
-      ? btoa(String.fromCharCode.apply(null, Array.from(new Uint8Array(rawKey))))
-      : '';
-    const auth = rawAuth
-      ? btoa(String.fromCharCode.apply(null, Array.from(new Uint8Array(rawAuth))))
-      : '';
-
-    await fetch(`${API_BASE_URL}/notifications/subscribe`, {
-      method: 'POST',
-      headers: getAuthHeaders(),
-      body: JSON.stringify({
-        subscription: {
-          endpoint: subscription.endpoint,
-          keys: { p256dh, auth },
-        },
-      }),
+    const db = await openDB();
+    return new Promise((resolve, reject) => {
+      const tx = db.transaction(STORE_SETTINGS, 'readwrite');
+      const store = tx.objectStore(STORE_SETTINGS);
+      const req = store.put({ key: NOTIFICATION_KEY, value: config });
+      req.onsuccess = () => resolve();
+      req.onerror = () => reject(req.error);
+      tx.oncomplete = () => db.close();
     });
   },
 
   /**
-   * Dispatch test push notification via POST /api/notifications/test-push
+   * Mengekspor seluruh data lokal (transaksi + pengaturan) sebagai file backup JSON.
    */
-  async testPush(): Promise<{ message: string; sentCount: number }> {
-    const res = await fetch(`${API_BASE_URL}/notifications/test-push`, {
-      method: 'POST',
-      headers: getAuthHeaders(),
-    });
+  async exportBackupJSON(): Promise<void> {
+    const transactions = await getAllRawTransactions();
+    const notificationConfig = await this.getNotificationConfig();
+    const payload = {
+      app: 'YukCatat',
+      version: 1,
+      exportedAt: new Date().toISOString(),
+      transactions,
+      notificationConfig,
+    };
 
-    const data = await res.json();
-    if (!res.ok) {
-      throw new Error(data.error || 'Gagal mengirimkan notifikasi uji coba.');
+    const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `YukCatat_Backup_${getTodayDateString()}.json`;
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    URL.revokeObjectURL(url);
+  },
+
+  /**
+   * Memulihkan data dari file backup JSON (menggabungkan/memperbarui berdasarkan ID).
+   */
+  async importBackupJSON(file: File): Promise<number> {
+    const text = await file.text();
+    const parsed = JSON.parse(text);
+    const incoming: unknown[] = Array.isArray(parsed)
+      ? parsed
+      : Array.isArray(parsed?.transactions)
+      ? parsed.transactions
+      : [];
+
+    if (incoming.length === 0) {
+      throw new Error('File backup tidak berisi data transaksi yang valid.');
     }
-    return data;
+
+    let importedCount = 0;
+    const now = new Date().toISOString();
+
+    for (const item of incoming) {
+      if (!item || typeof item !== 'object') continue;
+      const obj = item as Partial<Transaction>;
+      const record: Transaction = {
+        id: typeof obj.id === 'string' && obj.id.trim() !== '' ? obj.id : generateId(),
+        date: typeof obj.date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(obj.date)
+          ? obj.date
+          : getTodayDateString(),
+        description: typeof obj.description === 'string' ? obj.description : '',
+        debit: Math.max(0, Math.round(Number(obj.debit) || 0)),
+        credit: Math.max(0, Math.round(Number(obj.credit) || 0)),
+        createdAt: typeof obj.createdAt === 'string' ? obj.createdAt : now,
+        updatedAt: typeof obj.updatedAt === 'string' ? obj.updatedAt : now,
+      };
+      await putRawTransaction(record);
+      importedCount++;
+    }
+
+    if (parsed?.notificationConfig && typeof parsed.notificationConfig === 'object') {
+      await this.saveNotificationConfig({
+        ...DEFAULT_NOTIFICATION_CONFIG,
+        ...parsed.notificationConfig,
+      });
+    }
+
+    return importedCount;
   },
 };

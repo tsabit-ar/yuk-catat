@@ -1,36 +1,38 @@
-import { storageService } from './storage';
+import { Capacitor } from '@capacitor/core';
+import { LocalNotifications } from '@capacitor/local-notifications';
+import { NotificationConfig } from '../types';
+
+const BASE_NOTIFICATION_ID = 1000;
 
 /**
- * Converts a base64 string to a Uint8Array buffer for PushManager applicationServerKey.
+ * Mengonversi hari app (1=Senin..7=Minggu) ke format weekday Capacitor (1=Minggu..7=Sabtu).
  */
-function urlBase64ToUint8Array(base64String: string): Uint8Array {
-  const padding = '='.repeat((4 - (base64String.length % 4)) % 4);
-  const base64 = (base64String + padding).replace(/-/g, '+').replace(/_/g, '/');
-  const rawData = window.atob(base64);
-  const outputArray = new Uint8Array(rawData.length);
-  for (let i = 0; i < rawData.length; ++i) {
-    outputArray[i] = rawData.charCodeAt(i);
-  }
-  return outputArray;
+function toCapacitorWeekday(appDay: number): number {
+  return appDay === 7 ? 1 : appDay + 1;
 }
 
 /**
- * Service worker and PWA Web Push notification utility.
+ * Utilitas Service Worker (Web/PWA) dan Notifikasi Lokal Offline (Capacitor Android/iOS).
  */
 export const pwaService = {
+  isNativePlatform(): boolean {
+    return Capacitor.isNativePlatform();
+  },
+
   /**
-   * Registers the service worker located at /sw.js.
+   * Mendaftarkan service worker hanya saat berjalan di browser web (bukan di WebView native).
    */
   async registerServiceWorker(): Promise<ServiceWorkerRegistration | null> {
+    if (this.isNativePlatform()) return null;
     if ('serviceWorker' in navigator) {
       try {
         const registration = await navigator.serviceWorker.register('/sw.js', {
           scope: '/',
         });
-        console.log('[PWA] Service Worker registered successfully with scope:', registration.scope);
+        console.log('[PWA] Service Worker terdaftar:', registration.scope);
         return registration;
       } catch (error) {
-        console.warn('[PWA] Service Worker registration failed:', error);
+        console.warn('[PWA] Gagal mendaftarkan Service Worker:', error);
         return null;
       }
     }
@@ -38,73 +40,113 @@ export const pwaService = {
   },
 
   /**
-   * Requests browser notification permission.
+   * Meminta izin notifikasi (native Capacitor atau browser Notification API).
    */
-  async requestNotificationPermission(): Promise<NotificationPermission> {
+  async requestNotificationPermission(): Promise<boolean> {
+    if (this.isNativePlatform()) {
+      const status = await LocalNotifications.requestPermissions();
+      return status.display === 'granted';
+    }
+
     if (!('Notification' in window)) {
-      console.warn('[PWA] Notifications not supported in this browser.');
-      return 'denied';
+      return false;
     }
     const permission = await Notification.requestPermission();
-    return permission;
+    return permission === 'granted';
   },
 
   /**
-   * Subscribes the current browser to Web Push using the backend's VAPID public key
-   * and persists the subscription to the backend database.
+   * Menjadwalkan pengingat harian secara offline di perangkat (tanpa server/internet).
+   * Di Android/iOS menggunakan LocalNotifications; di web hanya menyimpan izin notifikasi.
    */
-  async subscribeToWebPush(): Promise<boolean> {
-    if (!('serviceWorker' in navigator) || !('PushManager' in window)) {
-      console.warn('[PWA] PushManager tidak didukung di browser ini.');
-      return false;
-    }
-
-    const permission = await this.requestNotificationPermission();
-    if (permission !== 'granted') {
-      return false;
+  async scheduleDailyReminders(config: NotificationConfig): Promise<boolean> {
+    if (!this.isNativePlatform()) {
+      if (config.isEnabled) {
+        return this.requestNotificationPermission();
+      }
+      return true;
     }
 
     try {
-      const reg = await navigator.serviceWorker.ready;
+      // Hapus semua jadwal lama milik YukCatat terlebih dahulu
+      const pending = await LocalNotifications.getPending();
+      const oldIds = pending.notifications
+        .filter((n) => n.id >= BASE_NOTIFICATION_ID && n.id <= BASE_NOTIFICATION_ID + 10)
+        .map((n) => ({ id: n.id }));
 
-      // Fetch VAPID public key from environment or backend
-      const vapidPublicKey = import.meta.env.VITE_VAPID_PUBLIC_KEY || (await storageService.getVapidPublicKey());
-      if (!vapidPublicKey) {
-        console.warn('[PWA] VAPID Public Key belum tersedia.');
+      if (oldIds.length > 0) {
+        await LocalNotifications.cancel({ notifications: oldIds });
+      }
+
+      if (!config.isEnabled || config.daysOfWeek.length === 0) {
+        return true;
+      }
+
+      const granted = await this.requestNotificationPermission();
+      if (!granted) {
         return false;
       }
 
-      // Check existing subscription
-      let sub = await reg.pushManager.getSubscription();
-      if (!sub) {
-        sub = await reg.pushManager.subscribe({
-          userVisibleOnly: true,
-          applicationServerKey: urlBase64ToUint8Array(vapidPublicKey) as unknown as BufferSource,
-        });
-      }
+      const [hourStr, minuteStr] = (config.reminderTime || '20:00').split(':');
+      const hour = Math.max(0, Math.min(23, parseInt(hourStr, 10) || 20));
+      const minute = Math.max(0, Math.min(59, parseInt(minuteStr, 10) || 0));
 
-      // Send subscription to backend
-      await storageService.subscribePush(sub);
-      console.log('[PWA] Browser berhasil terhubung ke server push.');
+      const notifications = config.daysOfWeek.map((day) => ({
+        id: BASE_NOTIFICATION_ID + day,
+        title: 'YukCatat - Pengingat Harian',
+        body: 'Sudahkah Anda mencatat pemasukan dan pengeluaran hari ini?',
+        schedule: {
+          on: {
+            weekday: toCapacitorWeekday(day),
+            hour,
+            minute,
+          },
+          repeats: true,
+          allowWhileIdle: true,
+        },
+      }));
+
+      await LocalNotifications.schedule({ notifications });
       return true;
-    } catch (err) {
-      console.error('[PWA] Gagal subscribe web push:', err);
+    } catch (error) {
+      console.error('[Notifikasi Lokal] Gagal menjadwalkan pengingat:', error);
       return false;
     }
   },
 
   /**
-   * Displays a local test notification to verify push UI functionality.
+   * Menampilkan notifikasi uji coba lokal.
    */
   async showTestNotification(
-    title = 'YukCatat - Pengingat Harian',
-    body = 'Sudahkah Anda mencatat pengeluaran hari ini?'
+    title = 'YukCatat - Uji Coba Pengingat',
+    body = 'Pengingat lokal offline berhasil aktif di perangkat ini!'
   ): Promise<boolean> {
+    if (this.isNativePlatform()) {
+      try {
+        const granted = await this.requestNotificationPermission();
+        if (!granted) return false;
+        await LocalNotifications.schedule({
+          notifications: [
+            {
+              id: 9999,
+              title,
+              body,
+              schedule: { at: new Date(Date.now() + 1000) },
+            },
+          ],
+        });
+        return true;
+      } catch (e) {
+        console.error('[Notifikasi Lokal] Error test native:', e);
+        return false;
+      }
+    }
+
     if (!('Notification' in window)) return false;
 
     if (Notification.permission !== 'granted') {
-      const permission = await this.requestNotificationPermission();
-      if (permission !== 'granted') return false;
+      const granted = await this.requestNotificationPermission();
+      if (!granted) return false;
     }
 
     try {
@@ -120,14 +162,13 @@ export const pwaService = {
           return true;
         }
       }
-      // Fallback
       new Notification(title, {
         body,
         icon: '/favicon.svg',
       });
       return true;
     } catch (e) {
-      console.error('[PWA] Error showing notification:', e);
+      console.error('[PWA] Gagal menampilkan notifikasi:', e);
       return false;
     }
   },
