@@ -29,48 +29,56 @@ export const ExportActions: React.FC<ExportActionsProps> = ({
 
   const isDataEmpty = ledger.displayRows.length === 0;
 
-  const handleExportExcel = () => {
+  const handleExportExcel = async () => {
     if (isDataEmpty) {
       showToast('Tidak ada data untuk diekspor');
       return;
     }
     try {
       setIsExportingExcel(true);
-      setTimeout(() => {
-        exportToExcel(ledger, filter);
-        setIsExportingExcel(false);
+      const res = await exportToExcel(ledger, filter);
+      if (res?.mode === 'native' && res.path) {
+        showToast(`Excel tersimpan di ${res.path}`);
+      } else {
         showToast('File Excel (.xlsx) berhasil diunduh!');
-      }, 200);
+      }
     } catch (e) {
       console.error(e);
-      setIsExportingExcel(false);
       showToast('Gagal mengekspor file Excel.');
+    } finally {
+      setIsExportingExcel(false);
     }
   };
 
-  const handleExportPDF = () => {
+  const handleExportPDF = async () => {
     if (isDataEmpty) {
       showToast('Tidak ada data untuk diekspor');
       return;
     }
     try {
       setIsExportingPDF(true);
-      setTimeout(() => {
-        exportToPDF(ledger, filter, chartCanvas);
-        setIsExportingPDF(false);
+      const res = await exportToPDF(ledger, filter, chartCanvas);
+      if (res?.mode === 'native' && res.path) {
+        showToast(`PDF tersimpan di ${res.path}`);
+      } else {
         showToast('Laporan PDF resmi berhasil dibuat dan diunduh!');
-      }, 300);
+      }
     } catch (e) {
       console.error(e);
-      setIsExportingPDF(false);
       showToast('Gagal mengekspor dokumen PDF.');
+    } finally {
+      setIsExportingPDF(false);
     }
   };
 
   const handleBackupJSON = async () => {
     try {
-      await storageService.exportBackupJSON();
-      showToast('Backup JSON berhasil disimpan!');
+      const res = await storageService.exportBackupJSON();
+      if (res?.mode === 'native' && res.path) {
+        showToast(`Backup tersimpan di ${res.path}`);
+      } else {
+        showToast('Backup JSON berhasil disimpan!');
+      }
     } catch (e) {
       console.error(e);
       showToast('Gagal membuat file backup.');

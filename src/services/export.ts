@@ -3,18 +3,19 @@ import jsPDF from 'jspdf';
 import autoTable from 'jspdf-autotable';
 import { LedgerCalculationResult, DateRangeFilter } from '../types';
 import { formatCurrency, formatDateDisplay } from '../utils/formatters';
+import { saveOrShareFile } from '../utils/fileExport';
 
 /**
  * Generates and downloads a structured Excel (.xlsx) file.
  */
-export function exportToExcel(
+export async function exportToExcel(
   ledger: LedgerCalculationResult,
   filter?: DateRangeFilter,
   filenamePrefix = 'Laporan_Keuangan_YukCatat'
-): void {
+): Promise<{ mode: 'native' | 'web'; path?: string } | null> {
   if (!ledger.displayRows || ledger.displayRows.length === 0) {
     console.warn('[Export] Tidak ada data transaksi untuk diekspor.');
-    return;
+    return null;
   }
 
   // Sort rows chronologically ascending for standard accounting sheet layout
@@ -98,23 +99,28 @@ export function exportToExcel(
   const wb = XLSX.utils.book_new();
   XLSX.utils.book_append_sheet(wb, ws, 'Buku Kas');
 
-  // Trigger download
+  // Trigger download (Web) atau simpan ke Documents + Share (Android APK)
   const dateStamp = new Date().toISOString().slice(0, 10);
-  XLSX.writeFile(wb, `${filenamePrefix}_${dateStamp}.xlsx`);
+  const filename = `${filenamePrefix}_${dateStamp}.xlsx`;
+  const arrayBuffer = XLSX.write(wb, { bookType: 'xlsx', type: 'array' });
+  const blob = new Blob([arrayBuffer], {
+    type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  });
+  return await saveOrShareFile(blob, filename, 'Simpan / Bagikan Laporan Excel');
 }
 
 /**
  * Generates and downloads a clean A4 PDF report with Anti-Blank Canvas Guard.
  */
-export function exportToPDF(
+export async function exportToPDF(
   ledger: LedgerCalculationResult,
   filter?: DateRangeFilter,
   chartCanvas?: HTMLCanvasElement | null,
   filenamePrefix = 'Laporan_Keuangan_YukCatat'
-): void {
+): Promise<{ mode: 'native' | 'web'; path?: string } | null> {
   if (!ledger.displayRows || ledger.displayRows.length === 0) {
     console.warn('[Export] Tidak ada data transaksi untuk diekspor.');
-    return;
+    return null;
   }
 
   const doc = new jsPDF({
@@ -278,7 +284,9 @@ export function exportToPDF(
     margin: { left: 14, right: 14, bottom: 15 },
   });
 
-  // Save PDF
+  // Save PDF (Web) atau simpan ke Documents + Share (Android APK)
   const dateStamp = new Date().toISOString().slice(0, 10);
-  doc.save(`${filenamePrefix}_${dateStamp}.pdf`);
+  const filename = `${filenamePrefix}_${dateStamp}.pdf`;
+  const pdfBlob = doc.output('blob');
+  return await saveOrShareFile(pdfBlob, filename, 'Simpan / Bagikan Laporan PDF');
 }

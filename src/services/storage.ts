@@ -6,6 +6,7 @@ import {
 } from '../types';
 import { calculateLedger } from '../utils/ledger';
 import { getTodayDateString } from '../utils/formatters';
+import { saveOrShareFile } from '../utils/fileExport';
 
 const DB_NAME = 'yukcatat_local_db';
 const DB_VERSION = 1;
@@ -219,7 +220,7 @@ export const storageService = {
   /**
    * Mengekspor seluruh data lokal (transaksi + pengaturan) sebagai file backup JSON.
    */
-  async exportBackupJSON(): Promise<void> {
+  async exportBackupJSON(): Promise<{ mode: 'native' | 'web'; path?: string }> {
     const transactions = await getAllRawTransactions();
     const notificationConfig = await this.getNotificationConfig();
     const payload = {
@@ -231,14 +232,8 @@ export const storageService = {
     };
 
     const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement('a');
-    link.href = url;
-    link.download = `YukCatat_Backup_${getTodayDateString()}.json`;
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
-    URL.revokeObjectURL(url);
+    const filename = `YukCatat_Backup_${getTodayDateString()}.json`;
+    return await saveOrShareFile(blob, filename, 'Simpan / Bagikan Backup JSON');
   },
 
   /**
