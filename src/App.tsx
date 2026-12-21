@@ -146,6 +146,43 @@ export const App: React.FC = () => {
     }
   }, []);
 
+  // Delete transactions by date range
+  const handleDeleteByRange = useCallback(
+    async (startDate: string, endDate: string) => {
+      setSaveStatus('saving');
+      try {
+        const count = await storageService.deleteTransactionsByRange(startDate, endDate);
+        const freshData = await storageService.getTransactions(filterRef.current);
+        setLedger(freshData);
+        setSaveStatus('saved');
+        setTimeout(() => setSaveStatus('idle'), 1200);
+        return count;
+      } catch (err) {
+        console.error(err);
+        setSaveStatus('error');
+        return 0;
+      }
+    },
+    []
+  );
+
+  // Delete all transactions
+  const handleDeleteAll = useCallback(async () => {
+    setSaveStatus('saving');
+    try {
+      const count = await storageService.deleteAllTransactions();
+      const freshData = await storageService.getTransactions(filterRef.current);
+      setLedger(freshData);
+      setSaveStatus('saved');
+      setTimeout(() => setSaveStatus('idle'), 1200);
+      return count;
+    } catch (err) {
+      console.error(err);
+      setSaveStatus('error');
+      return 0;
+    }
+  }, []);
+
   // Import backup JSON & refresh ledger
   const handleImportSuccess = useCallback(async () => {
     await fetchLedger(filterRef.current);
@@ -221,6 +258,8 @@ export const App: React.FC = () => {
               onAddTransaction={handleAddTransaction}
               onUpdateTransaction={handleUpdateTransaction}
               onDeleteTransaction={handleDeleteTransaction}
+              onDeleteByRange={handleDeleteByRange}
+              onDeleteAll={handleDeleteAll}
             />
           </>
         )}
