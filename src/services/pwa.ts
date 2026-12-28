@@ -19,11 +19,15 @@ export const pwaService = {
     return Capacitor.isNativePlatform();
   },
 
+  isTauriPlatform(): boolean {
+    return typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
+  },
+
   /**
-   * Mendaftarkan service worker hanya saat berjalan di browser web (bukan di WebView native).
+   * Mendaftarkan service worker hanya saat berjalan di browser web (bukan di WebView native/desktop).
    */
   async registerServiceWorker(): Promise<ServiceWorkerRegistration | null> {
-    if (this.isNativePlatform()) return null;
+    if (this.isNativePlatform() || this.isTauriPlatform()) return null;
     if ('serviceWorker' in navigator) {
       try {
         const registration = await navigator.serviceWorker.register('/sw.js', {
